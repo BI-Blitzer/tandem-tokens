@@ -92,7 +92,7 @@ class QueuedJob:
     leased_at: float = 0.0     # when the daemon claimed it (running state)
     finished_at: float = 0.0
     error: str = ""
-    owner: str = ""            # host whose daemon holds the lease
+    owner: str = ""            # whose daemon holds the lease; see daemon.owner_name()
     claims: int = 0            # runs started; see MAX_CLAIMS
 
     def to_json(self) -> str:
@@ -274,7 +274,10 @@ class JobQueue:
         """Put a claimed job back in pending/. Returns False if it is no longer running.
         count_claim=False when the job is not at fault, such as a daemon shutdown."""
         src = self._path(State.running, job.job_id)
-        if not src.exists():
+        if not src.exists() or self.lost(job):
+            return False
+        if self._finished(job.job_id):
+            remove(src)  # Ctrl-C between the two steps of finish()
             return False
         if not count_claim:
             job.claims = max(0, job.claims - 1)
@@ -285,9 +288,26 @@ class JobQueue:
         move(src, self._path(State.pending, job.job_id))
         return True
 
-    def finish(self, job: QueuedJob, state: State, error: str = "") -> None:
-        """Move a running job to done/ or failed/."""
+    def lost(self, job: QueuedJob) -> bool:
+        """True if another daemon took over this claimed job, because its lease was not
+        renewed for LEASE_TIMEOUT_S (this machine was asleep). Unsure counts as no."""
+        path = self._path(State.running, job.job_id)
+        try:
+            now = QueuedJob.from_file(path)
+        except OllamaqError:
+            return not path.exists() and any(
+                self._path(st, job.job_id).exists() for st in State)
+        return (now.owner, now.leased_at) != (job.owner, job.leased_at)
+
+    def _finished(self, job_id: str) -> bool:
+        return any(self._path(st, job_id).exists() for st in (State.done, State.failed))
+
+    def finish(self, job: QueuedJob, state: State, error: str = "") -> bool:
+        """Move a running job to done/ or failed/. Returns False, and changes nothing,
+        if another daemon has taken the job over."""
         assert state in (State.done, State.failed)
+        if self.lost(job):
+            return False
         job.state = state
         job.finished_at = time.time()
         job.error = error
@@ -296,6 +316,7 @@ class JobQueue:
             remove(self._path(State.running, job.job_id))
         except OSError:
             pass  # gone already, or held open: reclaim_stale() clears it later
+        return True
 
     def reclaim_stale(self, timeout_s: float = LEASE_TIMEOUT_S, owner: str = "") -> list[str]:
         """Move abandoned running jobs back to pending/. Returns the reclaimed job ids.
@@ -311,8 +332,7 @@ class JobQueue:
                 renewed = max(job.leased_at, path.stat().st_mtime)
                 if not (owner and job.owner == owner) and now - renewed <= timeout_s:
                     continue
-                if any(self._path(st, job.job_id).exists()
-                       for st in (State.done, State.failed)):
+                if self._finished(job.job_id):
                     remove(path)  # killed between the two steps of finish()
                     continue
                 if job.claims >= MAX_CLAIMS:

@@ -253,10 +253,60 @@ def test_without_lock_support_only_the_lease_counts(tmp_path: Path, monkeypatch)
     q = JobQueue(tmp_path / "queue")
     monkeypatch.setattr(daemon_mod.JobQueue, "daemon_lock", lambda self: _NoLock())
     q.submit("theirs", _spec())
-    q.claim_one("theirs", owner=daemon_mod.platform.node())
+    q.claim_one("theirs", owner=daemon_mod.owner_name())
     q.submit("mine", _spec())
     _drain(q, tmp_path)
     assert q.find("theirs")[0] == State.running and q.find("mine")[0] == State.done
+
+
+@respx.mock
+def test_wsl_daemon_beside_windows_keeps_its_job(tmp_path: Path, monkeypatch) -> None:
+    """Both have the same host name, and neither sees the other's lock."""
+    respx.post(f"{BASE}/api/generate").mock(return_value=_ok())
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec())
+    owners: list[str] = []
+    real = q.claim_one
+    monkeypatch.setattr(q, "claim_one", lambda *a, owner="", **k: (
+        owners.append(owner), real(*a, owner=owner, **k))[1])
+    monkeypatch.setattr(daemon_mod, "process_job", _die)
+    monkeypatch.setattr(daemon_mod.platform, "system", lambda: "Linux")
+    with pytest.raises(_Killed):
+        _drain(q, tmp_path)
+    monkeypatch.setattr(daemon_mod.platform, "system", lambda: "Windows")
+    _drain(q, tmp_path)
+    assert q.find("x")[0] == State.running  # still leased by the Linux side
+    monkeypatch.setattr(daemon_mod.platform, "system", lambda: "Linux")
+    with pytest.raises(_Killed):  # its own restart takes it back at once
+        _drain(q, tmp_path)
+    assert len(owners) == 2 and all(owners)
+
+
+class _Killed(BaseException):
+    pass
+
+
+def _die(*args, **kwargs) -> None:
+    raise _Killed
+
+
+@respx.mock
+def test_result_is_dropped_when_another_daemon_took_the_job(tmp_path: Path) -> None:
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec())
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if q.find("x")[1].owner != "other":  # we "slept" for over an hour during the job
+            assert q.reclaim_stale(timeout_s=-1) == ["x"]
+            assert q.claim_one("x", owner="other")
+        return _ok()
+
+    respx.post(f"{BASE}/api/generate").mock(side_effect=reply)
+    lines = _drain(q, tmp_path)
+    state, job = q.find("x")
+    assert state == State.running and job.owner == "other"
+    assert not (tmp_path / "results" / "x").exists()
+    assert any("another daemon took over x" in line for line in lines)
 
 
 class _NoLock:

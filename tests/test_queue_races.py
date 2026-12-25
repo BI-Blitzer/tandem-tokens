@@ -310,3 +310,44 @@ def test_only_one_daemon_lock(tmp_path: Path) -> None:
     a.release()
     assert b.acquire() is True
     b.release()
+
+
+# ---- a job another daemon took over ------------------------------------------
+
+def _taken_over(tmp_path: Path) -> tuple[JobQueue, QueuedJob]:
+    """`host` slept past its lease, so `container` reclaimed and claimed the job."""
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    job = q.claim_one("a", owner="host")
+    assert q.reclaim_stale(timeout_s=-1, owner="container") == ["a"]
+    return q, job
+
+
+@pytest.mark.parametrize("step", ["pending", "running", "done"])
+def test_late_owner_cannot_touch_a_job_taken_over(tmp_path: Path, step: str) -> None:
+    q, late = _taken_over(tmp_path)
+    if step != "pending":
+        new = q.claim_one("a", owner="container")
+        if step == "done":
+            q.finish(new, State.done)
+    before = q.find("a")
+    assert q.lost(late)
+    assert not q.finish(late, State.failed, error="connection broken by sleep")
+    assert not q.release(late)
+    assert q.find("a") == before and before[0].value == step
+
+
+def test_ctrl_c_in_finish_does_not_requeue_the_job(tmp_path: Path, monkeypatch) -> None:
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    job = q.claim_one("a")
+
+    def interrupt(path: Path) -> None:
+        monkeypatch.undo()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(queue_mod, "remove", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        q.finish(job, State.done)
+    assert not q.release(job, count_claim=False)
+    assert [q.count(st) for st in State] == [0, 0, 1, 0]

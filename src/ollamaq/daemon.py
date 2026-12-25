@@ -2,7 +2,9 @@
 
 Run ONE daemon per machine (the GPU holds one large model at a time). A second daemon
 on the same queue refuses to start. If the lock cannot see the other one (say, one in
-Docker and one on the host), the atomic claim still gives each job to only one of them.
+Docker or WSL and one on Windows), the atomic claim still gives each job to only one of
+them. The exception is a daemon that was paused for over an hour, such as a sleeping PC:
+the other one may take its job and run it too. The late result is then dropped.
 
 Scheduling: to avoid reloading models (the dominant cost on a single-GPU box),
 the daemon prefers the next pending job whose resolved model matches the one it
@@ -87,6 +89,12 @@ def _ollama_up(cfg: Config) -> bool:
     return asyncio.run(probe())
 
 
+def owner_name() -> str:
+    """Names the daemons that daemon_lock() can tell apart. The system is part of it
+    because Windows and WSL share a host name but do not see each other's locks."""
+    return f"{platform.node()}/{platform.system()}"
+
+
 @contextmanager
 def _heartbeat(queue: JobQueue, job_id: str) -> Iterator[None]:
     """Keep the lease fresh while a long job runs."""
@@ -106,16 +114,14 @@ def _heartbeat(queue: JobQueue, job_id: str) -> Iterator[None]:
 
 
 def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path,
-                pricing: Optional[Pricing], min_success: float) -> bool:
+                pricing: Optional[Pricing], min_success: float) -> str:
     """Run a claimed job to completion and move it to done/ or failed/.
 
-    Returns True if Ollama went away and the job was put back in pending/ instead.
+    Returns "finished", "outage" if Ollama went away and the job is back in pending/,
+    or "lost" if another daemon took the job over and this result was dropped.
     """
     def give_back() -> bool:
-        if job.claims >= MAX_CLAIMS:
-            return False
-        queue.release(job)
-        return True
+        return job.claims < MAX_CLAIMS and queue.release(job)
 
     error = ""
     try:
@@ -127,19 +133,21 @@ def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path
                 down = sum(r.unreachable for r in result.results)
                 if (down and (result.ok_count + down) / len(result.results) >= min_success
                         and give_back()):
-                    return True  # it would have passed without the outage
+                    return "outage"  # it would have passed without the outage
                 error = f"success {result.success_rate:.1%} < {min_success:.0%}"
+            if queue.lost(job):
+                return "lost"
             write_results(job.job_id, spec, result, results_root, pricing)
     except OllamaConnectionError as exc:
         if is_unreachable(exc) and give_back():
-            return True
+            return "outage"
         error = str(exc)
     except OllamaqError as exc:
         error = str(exc) or type(exc).__name__
     except Exception as exc:  # one bad job must not stop the daemon
         error = f"{type(exc).__name__}: {exc}"[:500]
-    queue.finish(job, State.failed if error else State.done, error=error)
-    return False
+    finished = queue.finish(job, State.failed if error else State.done, error=error)
+    return "finished" if finished else "lost"
 
 
 def run_daemon(
@@ -165,7 +173,7 @@ def run_daemon(
         raise OllamaqError(f"another daemon is already draining {queue.root}")
     try:
         return _drain(cfg, queue, results_root, pricing, min_success, poll_interval_s,
-                      log, max_jobs, should_stop, owner=platform.node() if held else "")
+                      log, max_jobs, should_stop, owner=owner_name() if held else "")
     finally:
         lock.release()
 
@@ -175,7 +183,7 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
            max_jobs: Optional[int], should_stop: Optional[Callable[[], bool]],
            owner: str) -> int:
     """The loop itself. `owner` is set only while we hold the lock, which proves that
-    any job still leased by this host belongs to a daemon that has died."""
+    any job still leased by this owner belongs to a daemon that has died."""
     processed = 0
     last_model = ""
     streak = 0            # jobs in a row on last_model
@@ -210,7 +218,7 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
                 continue
             log(f"running {job.job_id} ...")
             try:
-                put_back = process_job(cfg, queue, job, results_root, pricing, min_success)
+                outcome = process_job(cfg, queue, job, results_root, pricing, min_success)
             except (KeyboardInterrupt, SystemExit):
                 if queue.release(job, count_claim=False):
                     log(f"stopped during {job.job_id}; it is back in pending/")
@@ -221,7 +229,11 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
             continue
         streak = streak + 1 if prefer and job.model == last_model else 1
         last_model = job.model
-        if put_back:
+        if outcome == "lost":
+            log(f"another daemon took over {job.job_id} while this one was paused; "
+                "dropped this result")
+            continue
+        if outcome == "outage":
             ollama_down = True
             log(f"Ollama was unreachable; {job.job_id} is back in pending/")
             continue
