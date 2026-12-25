@@ -236,6 +236,7 @@ class JobQueue:
             job.leased_at = time.time()
             job.model = model
             job.owner = owner
+            job.error = ""
             job.claims += 1
             return job
 
@@ -273,9 +274,10 @@ class JobQueue:
         except OSError:
             pass
 
-    def release(self, job: QueuedJob, count_claim: bool = True) -> bool:
+    def release(self, job: QueuedJob, count_claim: bool = True, error: str = "") -> bool:
         """Put a claimed job back in pending/. Returns False if it is no longer running.
-        count_claim=False when the job is not at fault, such as a daemon shutdown."""
+        count_claim=False when the job is not at fault, such as a daemon shutdown.
+        `error` is shown by `ollamaq status` while the job waits."""
         src = self._path(State.running, job.job_id)
         if not src.exists() or self.lost(job):
             return False
@@ -287,6 +289,7 @@ class JobQueue:
         job.state = State.pending
         job.leased_at = 0.0
         job.owner = ""
+        job.error = error
         self._write_atomic(src, job)
         move(src, self._path(State.pending, job.job_id))
         return True

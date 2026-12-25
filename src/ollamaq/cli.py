@@ -397,7 +397,8 @@ def status(
         jobs = q.list_state(st)
         typer.echo(f"{st.value:8} {len(jobs)}")
         for j in jobs[:20]:
-            typer.echo(f"    {j.job_id}")
+            why = f"   waiting: {j.error}" if st == State.pending and j.error else ""
+            typer.echo(f"    {j.job_id}{why}")
 
 
 @app.command()

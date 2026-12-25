@@ -120,8 +120,8 @@ def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path
     Returns "finished", "outage" if Ollama went away and the job is back in pending/,
     or "lost" if another daemon took the job over and this result was dropped.
     """
-    def give_back() -> bool:
-        return job.claims < MAX_CLAIMS and queue.release(job)
+    def give_back(reason: str) -> bool:
+        return job.claims < MAX_CLAIMS and queue.release(job, error=reason[:500])
 
     error = ""
     try:
@@ -130,16 +130,16 @@ def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path
             result = execute_spec(cfg, spec)
             # gen_test is a search (no pass/fail threshold); map is gated on success.
             if not result.iterations and result.success_rate < min_success:
-                down = sum(r.unreachable for r in result.results)
-                if (down and (result.ok_count + down) / len(result.results) >= min_success
-                        and give_back()):
+                down = [r.error for r in result.results if r.unreachable]
+                if (down and (result.ok_count + len(down)) / len(result.results) >= min_success
+                        and give_back(down[0])):
                     return "outage"  # it would have passed without the outage
                 error = f"success {result.success_rate:.1%} < {min_success:.0%}"
             if queue.lost(job):
                 return "lost"
             write_results(job.job_id, spec, result, results_root, pricing)
     except OllamaConnectionError as exc:
-        if is_unreachable(exc) and give_back():
+        if is_unreachable(exc) and give_back(str(exc)):
             return "outage"
         error = str(exc)
     except OllamaqError as exc:
@@ -237,7 +237,8 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
             continue
         if outcome == "outage":
             ollama_down = True
-            log(f"Ollama was unreachable; {job.job_id} is back in pending/")
+            log(f"Ollama was unreachable; {job.job_id} is back in pending/ and waits for it "
+                f"({job.error})")
             continue
         log(f"finished {job.job_id}: {job.state.value}")
         processed += 1

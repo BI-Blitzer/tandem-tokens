@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from typer.testing import CliRunner
 
 from ollamaq import cli
 from ollamaq import daemon as daemon_mod
@@ -180,6 +181,34 @@ def test_ollama_starting_during_a_job_does_not_fail_it(tmp_path: Path) -> None:
     _drain(q, tmp_path)
     state, job = q.find("x")
     assert state == State.done and job.claims == 2
+
+
+@respx.mock
+@pytest.mark.parametrize("mode", ["map", "gen_test"])
+def test_outage_names_the_address_in_log_and_status(tmp_path: Path, mode: str) -> None:
+    """A mistyped host waits like an outage, so the user must be able to see it."""
+    up: list[int] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if not up:
+            raise httpx.ConnectError("no such host")
+        return _ok()
+
+    def probe(request: httpx.Request) -> httpx.Response:
+        out = CliRunner().invoke(cli.app, ["status", "--queue", str(tmp_path / "queue")]).output
+        assert BASE in out and "no such host" in out
+        up.append(1)
+        return httpx.Response(200, json={"models": None})
+
+    respx.post(f"{BASE}/api/generate").mock(side_effect=reply)
+    respx.get(f"{BASE}/api/tags").mock(side_effect=probe)
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec(mode=mode, verifier={"cmd": "unused"}, loop={"max_iterations": 1}))
+    lines = _drain(q, tmp_path)
+    assert sum(BASE in line and "no such host" in line for line in lines) == 1
+    if mode == "map":
+        state, job = q.find("x")
+        assert state == State.done and job.error == ""
 
 
 @respx.mock

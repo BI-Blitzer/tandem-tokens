@@ -75,6 +75,13 @@ def json_body(resp: httpx.Response) -> dict[str, Any]:
     return data
 
 
+def _installed(resp: httpx.Response) -> list[dict[str, Any]]:
+    """The model entries of an /api/tags reply. Other servers may send null or junk."""
+    models = json_body(resp).get("models")
+    return [m for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)
+            ] if isinstance(models, list) else []
+
+
 class OllamaClient:
     """Thin async wrapper. Use as ``async with OllamaClient(settings) as c:``."""
 
@@ -114,7 +121,7 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        return [m["name"] for m in json_body(resp).get("models", [])]
+        return [m["name"] for m in _installed(resp)]
 
     async def embed(self, model: str, text: str,
                     keep_alive: str | None = None) -> EmbedResult:
@@ -144,8 +151,7 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        return {m["name"]: (m.get("size", 0) or 0) / 1e6
-                for m in json_body(resp).get("models", [])}
+        return {m["name"]: (m.get("size", 0) or 0) / 1e6 for m in _installed(resp)}
 
     async def generate(
         self,
