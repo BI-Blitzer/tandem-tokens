@@ -97,3 +97,19 @@ def test_verifier_gets_any_text(tmp_path: Path, text: str) -> None:
                       f"print(json.dumps({{'score': json.load(sys.stdin)['t'] == {text!a}}}))\n",
                       encoding="utf-8")
     assert run_verifier(f'"{sys.executable}" "{script}"', {"t": text}).score == 1.0
+
+
+@respx.mock
+async def test_changing_think_does_not_reuse_cached_answers(tmp_path: Path,
+                                                            monkeypatch) -> None:
+    monkeypatch.setenv("OLLAMAQ_CACHE", str(tmp_path / "cache"))
+    route = respx.post(f"{BASE}/api/generate").mock(return_value=_ok())
+
+    async def cached(think: bool) -> bool:
+        cfg = Config.model_validate({"ollama": {"base_url": BASE}, "defaults": {"model": "a"},
+                                     "models": {"a": {"think": think}}, "routing": {}})
+        run = await run_job(cfg, _spec(cache=True), [(0, "s", "x")])
+        return run.results[0].cached
+
+    assert [await cached(t) for t in (False, False, True)] == [False, True, False]
+    assert route.call_count == 2

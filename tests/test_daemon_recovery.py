@@ -228,7 +228,25 @@ def test_timeouts_with_ollama_up_still_fail_the_job(tmp_path: Path) -> None:
     q = JobQueue(tmp_path / "queue")
     q.submit("slow", _spec())
     _drain(q, tmp_path)
-    assert q.find("slow")[0] == State.failed
+    state, job = q.find("slow")
+    assert state == State.failed and job.claims == 1  # not treated as an outage
+
+
+@respx.mock
+def test_job_that_would_fail_anyway_is_not_retried_after_an_outage(tmp_path: Path) -> None:
+    """One item lost its connection, but the other one is bad on its own."""
+    def reply(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["prompt"] == "1":
+            raise httpx.ConnectError("down")
+        return _ok("not json")
+
+    respx.post(f"{BASE}/api/generate").mock(side_effect=reply)
+    respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": []}))
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec(prompt={"template": "{{chunk}}", "schema": {"type": "object"}}))
+    _drain(q, tmp_path)
+    state, job = q.find("x")
+    assert state == State.failed and job.claims == 1
 
 
 # ---- scheduling and leases ---------------------------------------------------
