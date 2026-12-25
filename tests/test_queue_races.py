@@ -351,3 +351,41 @@ def test_ctrl_c_in_finish_does_not_requeue_the_job(tmp_path: Path, monkeypatch) 
         q.finish(job, State.done)
     assert not q.release(job, count_claim=False)
     assert [q.count(st) for st in State] == [0, 0, 1, 0]
+
+
+# ---- unreadable running files ------------------------------------------------
+
+def _empty_running(tmp_path: Path, age_s: float = 3600.0) -> Path:
+    path = tmp_path / "queue" / "running" / "a.json"
+    path.write_text("")
+    os.utime(path, (path.stat().st_mtime - age_s,) * 2)
+    return path
+
+
+def test_empty_running_file_does_not_block_the_pending_job(tmp_path: Path) -> None:
+    """A power cut during a claim can leave an empty running file."""
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    _empty_running(tmp_path)
+    assert q.claim_one("a") is None
+    assert q.reclaim_stale() == ["a"]
+    assert q.claim_one("a") is not None
+
+
+def test_empty_running_file_of_a_finished_job_is_cleared(tmp_path: Path) -> None:
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    q.finish(q.claim_one("a"), State.done)
+    path = _empty_running(tmp_path)
+    assert q.reclaim_stale() == [] and not path.exists()
+
+
+@pytest.mark.parametrize("age_s, pending", [(0, True), (3600, False)])
+def test_unreadable_running_file_is_kept_when_it_may_matter(tmp_path: Path, age_s: float,
+                                                            pending: bool) -> None:
+    """It may still be being written, or be the only trace of the job."""
+    q = _q(tmp_path)
+    if pending:
+        q.submit("a", SPEC)
+    path = _empty_running(tmp_path, age_s)
+    assert q.reclaim_stale() == [] and path.exists()

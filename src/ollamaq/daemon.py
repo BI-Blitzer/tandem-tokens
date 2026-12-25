@@ -209,9 +209,11 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
             prefer = last_model if streak < MAX_MODEL_STREAK else ""
             job = pick_next(queue, cfg, prefer_model=prefer, owner=owner)
             if job is None:
-                for name in set(queue.unreadable(State.pending)) - warned:
+                bad = {f"{st.value}/{name}" for st in (State.pending, State.running)
+                       for name in queue.unreadable(st)}
+                for name in sorted(bad - warned):
                     warned.add(name)
-                    log(f"skipping pending/{name}: not a valid job file")
+                    log(f"skipping {name}: not a valid job file")
                 if should_stop is not None:  # tests drive with should_stop; don't sleep
                     break
                 time.sleep(poll_interval_s)

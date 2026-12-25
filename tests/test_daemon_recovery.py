@@ -100,6 +100,12 @@ def test_unreadable_pending_file_is_reported_once(tmp_path: Path) -> None:
     assert sum("raw.json" in line for line in lines) == 1
 
 
+def test_unreadable_running_file_is_reported(tmp_path: Path) -> None:
+    q = JobQueue(tmp_path / "queue")
+    (tmp_path / "queue" / "running" / "gone.json").write_text("")
+    assert sum("running/gone.json" in line for line in _drain(q, tmp_path)) == 1
+
+
 @respx.mock
 def test_disk_error_does_not_stop_the_daemon(tmp_path: Path, monkeypatch) -> None:
     respx.post(f"{BASE}/api/generate").mock(return_value=_ok())

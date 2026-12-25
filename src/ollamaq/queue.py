@@ -17,7 +17,9 @@ inside the JSON are for reading.
 Crash recovery: reclaim_stale() returns abandoned running/ jobs to pending/. A job is
 abandoned when its lease has not been renewed for LEASE_TIMEOUT_S, or at once when it
 belongs to this machine's daemon and the caller now holds that daemon's lock. A job
-that keeps taking the daemon down is failed after MAX_CLAIMS tries.
+that keeps taking the daemon down is failed after MAX_CLAIMS tries. A running file that
+is not valid JSON, such as an empty one after a power cut, is removed when a good copy
+of the job exists in another folder; the daemon logs the others.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ class State(str, Enum):
 _STATES = {st.value for st in State}
 
 LEASE_TIMEOUT_S = 3600.0  # a running job not renewed for this long is presumed abandoned
+UNREADABLE_GRACE_S = 60.0  # a running file this old is not one still being written
 MAX_CLAIMS = 3            # give up on a job after this many runs that never finished
 
 _MAX_ID_LEN = 150  # bytes; leaves room for suffixes under the 255-byte file name limit
@@ -324,7 +327,7 @@ class JobQueue:
         Abandoned means the lease is older than timeout_s. Jobs leased by `owner`
         count at once: pass it only while holding daemon_lock() and running nothing.
         """
-        reclaimed = []
+        reclaimed = self._drop_unreadable_running()
         now = time.time()
         for job in self.list_state(State.running):
             path = self._path(State.running, job.job_id)
@@ -344,6 +347,25 @@ class JobQueue:
                 continue  # another daemon got there first
             reclaimed.append(job.job_id)
         return reclaimed
+
+    def _drop_unreadable_running(self) -> list[str]:
+        """Remove unreadable running files that block a good copy elsewhere. Returns
+        the ids that can be claimed again."""
+        freed = []
+        for name in self.unreadable(State.running):
+            path = self.root / State.running.value / name
+            try:
+                if time.time() - path.stat().st_mtime <= UNREADABLE_GRACE_S:
+                    continue
+                if self._finished(path.stem):
+                    remove(path)
+                    continue
+                QueuedJob.from_file(self._path(State.pending, path.stem))
+                remove(path)
+            except (OllamaqError, FileNotFoundError):
+                continue  # no good copy, or another daemon got there first
+            freed.append(path.stem)
+        return freed
 
     def clear_old_temps(self) -> None:
         for st in State:
