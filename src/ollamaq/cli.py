@@ -13,10 +13,12 @@ the surface is discoverable but never silently no-ops.
 from __future__ import annotations
 
 import asyncio
+import signal
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import typer
 
@@ -317,6 +319,27 @@ def submit(
     typer.echo(f"submitted {job.job_id} to {(queue_root / 'pending').as_posix()}")
 
 
+@contextmanager
+def _terminate_like_ctrl_c() -> Iterator[None]:
+    """Handle SIGTERM (docker stop, kill) and Ctrl-Break as Ctrl-C, so the running job
+    goes back to pending/. PID 1 in a container would otherwise ignore SIGTERM."""
+    def stop(*_: object) -> None:
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:  # started with `&` in sh
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.raise_signal(signal.SIGINT)
+
+    names = [n for n in ("SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    try:
+        old = {n: signal.signal(getattr(signal, n), stop) for n in names}
+    except ValueError:  # not in the main thread
+        old = {}
+    try:
+        yield
+    finally:
+        for n, handler in old.items():
+            signal.signal(getattr(signal, n), handler)
+
+
 @app.command()
 def daemon(
     config_path: Optional[Path] = typer.Option(None, "--config"),
@@ -335,14 +358,23 @@ def daemon(
 
     def _log(m: str) -> None:
         # flush so progress is visible when stdout is redirected to a log file
-        # (the documented Task Scheduler / pythonw launch).
-        typer.echo(m)
-        sys.stdout.flush()
+        # (the documented Task Scheduler / pythonw launch). A line that cannot be
+        # written (no stdout under pythonw, a cp1252 log) must not stop the daemon.
+        try:
+            typer.echo(m)
+            if sys.stdout is not None:
+                sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
 
     try:
-        run_daemon(cfg, q, results_root, pricing, min_success, poll_interval, log=_log)
+        with _terminate_like_ctrl_c():
+            run_daemon(cfg, q, results_root, pricing, min_success, poll_interval, log=_log)
     except KeyboardInterrupt:
-        typer.echo("\ndaemon interrupted; exiting")
+        _log("\ndaemon interrupted; exiting")
+    except OllamaqError as exc:
+        typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
 
 
 @app.command()
