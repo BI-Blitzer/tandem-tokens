@@ -13,12 +13,13 @@ The final result carries every input item at whatever stage it stopped.
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
 from .chunker import chunk_input
 from .config import Config
+from .errors import JobSpecError
+from .fsio import json_text
 from .jobspec import FilterOp, JobSpec, PipelineStage, StageFilter
 from .worker import ItemResult, RunResult, run_job
 
@@ -67,6 +68,7 @@ def _stage_spec(parent: JobSpec, stage: PipelineStage) -> JobSpec:
         "prompt": stage.prompt.model_dump(mode="json", by_alias=True),
         "params": stage.params.model_dump(mode="json"),
         "retry": stage.retry.model_dump(mode="json"),
+        "cache": parent.cache,
     })
 
 
@@ -78,8 +80,9 @@ async def run_pipeline(config: Config, spec: JobSpec) -> RunResult:
 
     work = chunk_input(spec.input)
     if not work:
-        raise ValueError("pipeline input produced 0 work items")
-    active = [(w.index, w.source, w.text) for w in work]
+        raise JobSpecError("pipeline input produced 0 work items")
+    # Images go to the first stage only; later stages work on its output.
+    active: list[tuple] = [(w.index, w.source, w.text, w.images) for w in work]
 
     current: dict[int, ItemResult] = {}
     stage_meta: list[dict] = []
@@ -94,7 +97,7 @@ async def run_pipeline(config: Config, spec: JobSpec) -> RunResult:
         completion_tokens += res.total_completion_tokens
         eval_ns += sum(r.eval_duration_ns for r in res.results)
 
-        next_active: list[tuple[int, str, str]] = []
+        next_active: list[tuple] = []
         continued = 0
         for r in res.results:
             current[r.index] = r
@@ -103,7 +106,7 @@ async def run_pipeline(config: Config, spec: JobSpec) -> RunResult:
                 continued += 1
                 next_active.append(
                     (r.index, f"{r.source}>{stage.name}",
-                     json.dumps(r.value, ensure_ascii=False))
+                     json_text(r.value))
                 )
         stage_meta.append({
             "stage": stage.name,

@@ -20,6 +20,7 @@ import platform
 from pathlib import Path
 
 from .energy_cost import EnergyRates, cost_for_wh, load_energy_rates
+from .fsio import atomic_open, json_text, write_atomic
 from .jobspec import JobSpec, Mode
 from .ledger import append_entry as append_ledger_entry
 from .pricing import Pricing, estimate_all
@@ -31,9 +32,9 @@ _ERROR_TRUNC = 200
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
-    with path.open("w", encoding="utf-8") as fh:
+    with atomic_open(path) as fh:
         for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.write(json_text(row) + "\n")
 
 
 def _savings_lines(run: RunResult, pricing: Pricing) -> list[str]:
@@ -76,7 +77,7 @@ def _gentest_lines(run: RunResult) -> list[str]:
     if not run.results:
         lines.append("- (no candidates survived)")
     for r in run.results:  # already sorted best-first by the engine
-        payload = json.dumps(r.value, ensure_ascii=False)
+        payload = json_text(r.value)
         if len(payload) > 300:
             payload = payload[:300] + "…"
         mark = "PASS" if r.ok else "    "
@@ -161,7 +162,7 @@ def build_digest_md(job_id: str, spec: JobSpec, run: RunResult, results_dir: Pat
     else:               # map / pipeline: samples + failures
         a("## sample outputs")
         for r in ok[:_SAMPLE_COUNT]:
-            payload = json.dumps(r.value, ensure_ascii=False)
+            payload = json_text(r.value)
             if len(payload) > 400:
                 payload = payload[:400] + "…"
             a(f"- [{r.index}] {r.source}: {payload}")
@@ -192,11 +193,17 @@ def write_results(job_id: str, spec: JobSpec, run: RunResult, root: Path,
     items_dir = results_dir / "items"
     items_dir.mkdir(parents=True, exist_ok=True)
 
+    # An earlier run under this id may have left items that did not succeed this time.
+    current = {f"{r.index}.json" for r in run.results if r.ok}
+    for p in items_dir.glob("*.json"):
+        if p.stem.isdigit() and p.name not in current:
+            p.unlink(missing_ok=True)
+
     merged: list[dict] = []
     for r in run.results:
         if r.ok:
             (items_dir / f"{r.index}.json").write_text(
-                json.dumps(r.value, ensure_ascii=False, indent=2), encoding="utf-8"
+                json_text(r.value, indent=2), encoding="utf-8"
             )
             merged.append({"index": r.index, "source": r.source, "value": r.value})
     _write_jsonl(results_dir / "merged.jsonl", merged)
@@ -244,12 +251,10 @@ def write_results(job_id: str, spec: JobSpec, run: RunResult, root: Path,
                 pricing, run.total_prompt_tokens, run.total_completion_tokens
             )
         }
-    (results_dir / "run.json").write_text(
-        json.dumps(run_json, indent=2), encoding="utf-8"
-    )
+    write_atomic(results_dir / "run.json", json.dumps(run_json, indent=2))
 
     digest = build_digest_md(job_id, spec, run, results_dir, pricing)
-    (results_dir / "digest.md").write_text(digest, encoding="utf-8")
+    write_atomic(results_dir / "digest.md", digest)
 
     # Append this job to the cumulative savings ledger (the running scoreboard).
     ledger_keys = (

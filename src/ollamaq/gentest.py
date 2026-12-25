@@ -17,7 +17,6 @@ don't stall the async generation loop.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -27,6 +26,7 @@ from .client import OllamaClient
 from .config import Config
 from .enforce import process_attempt
 from .errors import JobSpecError
+from .fsio import json_text
 from .jobspec import JobSpec, LoopSpec
 from .stopcond import should_stop, validate_stop_when
 from .verify import Verdict, run_verifier
@@ -52,7 +52,7 @@ def _format_exemplars(top: list[Candidate]) -> str:
         return "(none yet)"
     lines = []
     for c in top:
-        payload = json.dumps(c.value, ensure_ascii=False)
+        payload = json_text(c.value)
         if len(payload) > 300:
             payload = payload[:300] + "…"
         lines.append(f"- score {c.score:.3f}: {payload}")

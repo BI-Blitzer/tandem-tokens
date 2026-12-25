@@ -12,9 +12,12 @@ self-contained so a partial final line never corrupts earlier entries.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .fsio import json_text
 
 LEDGER_NAME = "ledger.jsonl"
 
@@ -24,8 +27,21 @@ def append_entry(results_root: str | Path, entry: dict) -> None:
     root = Path(results_root)
     root.mkdir(parents=True, exist_ok=True)
     entry = {"ts": datetime.now(timezone.utc).isoformat(), **entry}
-    with (root / LEDGER_NAME).open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    path = root / LEDGER_NAME
+    line = json_text(entry) + "\n"
+    if _ends_mid_line(path):
+        line = "\n" + line  # do not join onto an entry cut short by a crash
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+
+
+def _ends_mid_line(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            return fh.read(1) != b"\n"
+    except OSError:  # missing or empty
+        return False
 
 
 def read_entries(results_root: str | Path) -> list[dict]:
@@ -34,14 +50,16 @@ def read_entries(results_root: str | Path) -> list[dict]:
     if not p.is_file():
         return []
     entries = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    for line in p.read_text(encoding="utf-8", errors="replace").split("\n"):
         line = line.strip()
         if not line:
             continue
         try:
-            entries.append(json.loads(line))
+            entry = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(entry, dict):
+            entries.append(entry)
     return entries
 
 

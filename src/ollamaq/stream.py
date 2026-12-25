@@ -22,6 +22,7 @@ from .chunker import iter_chunks
 from .client import OllamaClient
 from .config import Config
 from .embed import _embed_one
+from .fsio import json_text, write_atomic
 from .jobspec import JobSpec, Mode
 from .ledger import append_entry as append_ledger_entry
 from .pricing import Pricing, estimate_all
@@ -68,6 +69,9 @@ async def run_stream(config: Config, spec: JobSpec, results_dir: Path,
         )
 
     results_dir.mkdir(parents=True, exist_ok=True)
+    # merged.jsonl is rewritten from here on, so an earlier run's summary no longer applies.
+    for name in ("digest.md", "run.json"):
+        (results_dir / name).unlink(missing_ok=True)
     st = {"ok": 0, "fail": 0, "items": 0, "cached": 0, "escalated": 0,
           "ptok": 0, "ctok": 0, "wall": 0.0, "samples": [], "failures": [], "dims": set(),
           "energy_wh": None, "avg_power_w": None, "peak_power_w": None}
@@ -118,19 +122,17 @@ async def run_stream(config: Config, spec: JobSpec, results_dir: Path,
                         st["escalated"] += 1
                     if r.ok:
                         st["ok"] += 1
-                        merged_f.write(json.dumps(
-                            {"index": r.index, "source": r.source, "value": r.value},
-                            ensure_ascii=False) + "\n")
+                        merged_f.write(json_text(
+                            {"index": r.index, "source": r.source, "value": r.value}) + "\n")
                         if is_embed and isinstance(r.value, dict):
                             st["dims"].add(r.value.get("dim"))
                         elif len(st["samples"]) < _SAMPLE_CAP:
                             st["samples"].append((r.index, r.source, r.value))
                     else:
                         st["fail"] += 1
-                        failed_f.write(json.dumps(
+                        failed_f.write(json_text(
                             {"index": r.index, "source": r.source,
-                             "error": r.error, "attempts": r.attempts},
-                            ensure_ascii=False) + "\n")
+                             "error": r.error, "attempts": r.attempts}) + "\n")
                         if len(st["failures"]) < _FAILURE_CAP:
                             st["failures"].append((r.index, r.source, r.error))
 
@@ -196,7 +198,7 @@ def _write_stream_digest(spec: JobSpec, model: str, st: dict, results_dir: Path,
     else:
         L.append("## sample outputs")
         for idx, src, val in st["samples"]:
-            payload = json.dumps(val, ensure_ascii=False)
+            payload = json_text(val)
             if len(payload) > 300:
                 payload = payload[:300] + "..."
             L.append(f"- [{idx}] {src}: {payload}")
@@ -213,7 +215,7 @@ def _write_stream_digest(spec: JobSpec, model: str, st: dict, results_dir: Path,
     text = "\n".join(L) + "\n"
     if len(text.encode("utf-8")) > 8192:
         text = text.encode("utf-8")[:8100].decode("utf-8", "ignore") + "\n... (truncated)\n"
-    (results_dir / "digest.md").write_text(text, encoding="utf-8")
+    write_atomic(results_dir / "digest.md", text)
 
     run_json: dict[str, Any] = {
         "job_id": results_dir.name, "name": spec.name, "mode": spec.mode.value,
@@ -242,7 +244,7 @@ def _write_stream_digest(spec: JobSpec, model: str, st: dict, results_dir: Path,
     if pricing is not None and not is_embed:
         run_json["estimated_cloud_cost_usd"] = {
             r.model: r.usd for r in estimate_all(pricing, st["ptok"], st["ctok"])}
-    (results_dir / "run.json").write_text(json.dumps(run_json, indent=2), encoding="utf-8")
+    write_atomic(results_dir / "run.json", json.dumps(run_json, indent=2))
     ledger_keys = (
         "job_id", "name", "mode", "model", "host", "input", "items", "ok", "failed",
         "cached", "escalated", "wall_seconds", "prompt_tokens", "completion_tokens",

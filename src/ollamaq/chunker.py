@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import JobSpecError
+from .fsio import json_text
 from .jobspec import ChunkStrategy, InputKind, InputSpec
 
 
@@ -70,7 +71,8 @@ def _chunk_rows_csv(path: Path, size: int, overlap: int) -> list[WorkItem]:
 
 def _chunk_rows_jsonl(path: Path, size: int, overlap: int) -> list[WorkItem]:
     objs = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+    # Not splitlines(): that also splits at U+2028 and U+0085, which JSON strings may hold.
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").split("\n")):
         line = line.strip()
         if not line:
             continue
@@ -81,7 +83,7 @@ def _chunk_rows_jsonl(path: Path, size: int, overlap: int) -> list[WorkItem]:
     items: list[WorkItem] = []
     for idx, (start, window) in enumerate(_windows(objs, size, overlap)):
         items.append(
-            WorkItem(index=idx, text=json.dumps(window, ensure_ascii=False),
+            WorkItem(index=idx, text=json_text(window),
                      source=f"records {start}-{start + len(window) - 1}")
         )
     return items
@@ -91,7 +93,7 @@ def _chunk_inline(values: list, size: int, overlap: int) -> list[WorkItem]:
     items: list[WorkItem] = []
     for idx, (start, window) in enumerate(_windows(values, size, overlap)):
         items.append(
-            WorkItem(index=idx, text=json.dumps(window, ensure_ascii=False),
+            WorkItem(index=idx, text=json_text(window),
                      source=f"values {start}-{start + len(window) - 1}")
         )
     return items
@@ -208,11 +210,11 @@ def iter_chunks(spec: InputSpec):
                 except json.JSONDecodeError as exc:
                     raise JobSpecError(f"{path}:{lineno} is not valid JSON: {exc}") from exc
                 if len(buf) == size:
-                    yield WorkItem(idx, json.dumps(buf, ensure_ascii=False),
+                    yield WorkItem(idx, json_text(buf),
                                    f"records {start}-{start + len(buf) - 1}")
                     idx += 1; start += len(buf); buf = []
             if buf:
-                yield WorkItem(idx, json.dumps(buf, ensure_ascii=False),
+                yield WorkItem(idx, json_text(buf),
                                f"records {start}-{start + len(buf) - 1}")
     else:  # text lines
         with path.open("r", encoding="utf-8") as fh:
