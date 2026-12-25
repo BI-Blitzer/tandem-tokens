@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,7 +18,7 @@ from .client import OllamaClient
 from .config import Config, load_config
 from .errors import OllamaqError
 from .jobspec import JobSpec
-from .queue import JobQueue, State
+from .queue import JobQueue, State, is_plain_name
 
 # ollama_quick is the only tool whose result enters premium context, so bound it.
 QUICK_MAX_TOKENS = 2048
@@ -131,9 +130,9 @@ def submit(queue: JobQueue, cfg: Config, jobspec: dict,
             "refusing to enqueue it over MCP. Set OLLAMAQ_MCP_ALLOW_VERIFIER=1 to "
             "allow verifier jobs from this server (only if you trust the client)."
         )
-    jid = job_id or f"{spec.name}-{int(time.time())}"
-    queue.submit(jid, spec.model_dump(mode="json", by_alias=True))
-    return jid
+    payload = spec.model_dump(mode="json", by_alias=True)
+    job = queue.submit(job_id, payload) if job_id else queue.submit_new(spec.name, payload)
+    return job.job_id
 
 
 def status(queue: JobQueue, job_id: Optional[str] = None) -> dict:
@@ -145,13 +144,13 @@ def status(queue: JobQueue, job_id: Optional[str] = None) -> dict:
         st, job = found
         return {"job_id": job_id, "found": True, "state": st.value,
                 "model": job.model, "error": job.error}
-    return {st.value: len(queue.list_state(st)) for st in State}
+    return {st.value: queue.count(st) for st in State}
 
 
 def digest(results_root: Path, job_id: str) -> str:
     """Return a finished job's digest.md text, or a not-found message."""
     p = results_root / job_id / "digest.md"
-    if not p.is_file():
+    if not is_plain_name(job_id) or not p.is_file():
         return f"(no digest yet for {job_id}: not finished, or unknown job)"
     return p.read_text(encoding="utf-8")
 

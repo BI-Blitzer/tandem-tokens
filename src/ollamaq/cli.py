@@ -36,7 +36,7 @@ from .jobspec import Mode, load_jobspec
 from .ledger import (read_entries as read_ledger, format_history,
                      summarize as summarize_ledger)
 from .pricing import load_pricing
-from .queue import JobQueue, State
+from .queue import JobQueue, State, default_job_id
 from .stream import run_stream
 from .worker import run_job
 
@@ -70,7 +70,7 @@ def _run_streaming(cfg: Config, spec, job_id, results_root: Path, batch: int,
         pricing = load_pricing()
     except OllamaqError:
         pricing = None
-    jid = job_id or f"{spec.name}-{int(time.time())}"
+    jid = job_id or default_job_id(spec.name)
     typer.echo(f"streaming '{spec.name}' as job {jid} (mode={spec.mode.value}) ...")
     try:
         res = asyncio.run(run_stream(cfg, spec, results_root / jid, pricing, batch))
@@ -251,7 +251,7 @@ def run(
         _run_streaming(cfg, spec, job_id, results_root, batch, min_success)
         return
 
-    jid = job_id or f"{spec.name}-{int(time.time())}"
+    jid = job_id or default_job_id(spec.name)
     typer.echo(f"running '{spec.name}' as job {jid} (mode={spec.mode.value}) ...")
 
     try:
@@ -307,14 +307,14 @@ def submit(
     except OllamaqError as exc:
         typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
-    jid = job_id or f"{spec.name}-{int(time.time())}"
     q = JobQueue(queue_root)
+    payload = spec.model_dump(mode="json", by_alias=True)
     try:
-        q.submit(jid, spec.model_dump(mode="json", by_alias=True))
+        job = q.submit(job_id, payload) if job_id else q.submit_new(spec.name, payload)
     except OllamaqError as exc:
         typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
-    typer.echo(f"submitted {jid} to {(queue_root / 'pending').as_posix()}")
+    typer.echo(f"submitted {job.job_id} to {(queue_root / 'pending').as_posix()}")
 
 
 @app.command()
