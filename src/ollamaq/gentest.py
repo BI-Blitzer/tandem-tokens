@@ -26,9 +26,11 @@ from .chunker import chunk_input
 from .client import OllamaClient
 from .config import Config
 from .enforce import process_attempt
+from .errors import JobSpecError
 from .jobspec import JobSpec, LoopSpec
+from .stopcond import should_stop, validate_stop_when
 from .verify import Verdict, run_verifier
-from .worker import ItemResult, RunResult, render_prompt
+from .worker import ItemResult, RunResult, _generate_retrying, render_prompt
 
 # gen_test wants diverse candidates; if the job sets no temperature, use this.
 DEFAULT_GENTEST_TEMPERATURE = 0.8
@@ -74,13 +76,17 @@ async def run_gentest(config: Config, spec: JobSpec) -> RunResult:
     loop: LoopSpec = spec.loop or LoopSpec()
     keep_top = spec.verifier.keep_top
     schema = spec.prompt.schema_
+    try:
+        validate_stop_when(loop.stop_when)  # before any GPU work
+    except ValueError as exc:
+        raise JobSpecError(f"loop.stop_when: {exc}") from exc
 
     options = spec.params.to_options()
     options.setdefault("temperature", DEFAULT_GENTEST_TEMPERATURE)
 
     work = chunk_input(spec.input)
     if not work:
-        raise ValueError("gen_test input produced 0 work items")
+        raise JobSpecError("gen_test input produced 0 work items")
     seed = work[0].text
 
     board: list[Candidate] = []
@@ -92,14 +98,14 @@ async def run_gentest(config: Config, spec: JobSpec) -> RunResult:
     sem = asyncio.Semaphore(max_parallel)
     start = time.perf_counter()
 
-    from .stopcond import should_stop  # local import: stopcond has no heavy deps
-
     async with OllamaClient(config.ollama) as client:
 
         async def _one_generation(prompt: str):
             async with sem:
-                return await client.generate(model, prompt, system=spec.prompt.system,
-                                             schema=schema, options=options)
+                return await _generate_retrying(
+                    client, model, prompt, system=spec.prompt.system, schema=schema,
+                    options=options, images=None,
+                    transient_retries=spec.retry.transient_retries)
 
         for iteration in range(1, loop.max_iterations + 1):
             exemplars = _format_exemplars(board) if loop.feedback == "top_k" else ""

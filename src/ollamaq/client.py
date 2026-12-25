@@ -58,6 +58,18 @@ class EmbedResult(BaseModel):
         return len(self.embedding)
 
 
+def json_body(resp: httpx.Response) -> dict[str, Any]:
+    """The response body as a JSON object. Raises OllamaHTTPError for anything else
+    (a cut-off body, a proxy's HTML page), so it fails one item and not the job."""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise OllamaHTTPError(resp.status_code, f"not a JSON object: {resp.text[:200]!r}")
+    return data
+
+
 class OllamaClient:
     """Thin async wrapper. Use as ``async with OllamaClient(settings) as c:``."""
 
@@ -97,7 +109,7 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        return [m["name"] for m in resp.json().get("models", [])]
+        return [m["name"] for m in json_body(resp).get("models", [])]
 
     async def embed(self, model: str, text: str,
                     keep_alive: str | None = None) -> EmbedResult:
@@ -112,7 +124,7 @@ class OllamaClient:
                 f"embed failed against {self.settings.base_url}: {exc}") from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        data = resp.json()
+        data = json_body(resp)
         embs = data.get("embeddings") or []
         return EmbedResult(model=model, embedding=embs[0] if embs else [],
                            prompt_tokens=data.get("prompt_eval_count") or 0)
@@ -128,7 +140,7 @@ class OllamaClient:
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
         return {m["name"]: (m.get("size", 0) or 0) / 1e6
-                for m in resp.json().get("models", [])}
+                for m in json_body(resp).get("models", [])}
 
     async def generate(
         self,
@@ -180,10 +192,10 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        data = resp.json()
+        data = json_body(resp)
         return GenerateResult(
             model=model,
-            text=data.get("response", ""),
+            text=data.get("response") or "",
             prompt_tokens=data.get("prompt_eval_count") or 0,
             completion_tokens=data.get("eval_count") or 0,
             total_duration_ns=data.get("total_duration") or 0,
