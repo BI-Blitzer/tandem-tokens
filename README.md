@@ -211,9 +211,15 @@ when the daemon next starts, and runs again from the beginning (add `"cache": tr
 keep finished items). After three unfinished runs it moves to `failed/`. If Ollama is
 down, the daemon waits for it instead of failing the queue.
 
+While it waits, the log and `ollamaq status` show the address it tried and the error, so
+check those first if jobs stay in `pending/`.
+
 A second daemon on the same queue exits with an error. The lock does not reach across
-Docker and the host; there, each job still goes to only one daemon, and a job left by the
-other side is picked up after its lease has not been renewed for 1 h.
+Docker or WSL and Windows; there, each job still goes to only one daemon, and a job left by
+the other side is picked up after its lease has not been renewed for 1 h. Two cases can
+still run a job twice: a daemon that was paused for over an hour (a sleeping PC) while the
+other one was awake, and two Linux systems with the same host name on one queue, such as
+two WSL distros. In the first case the late result is dropped.
 
 ## Ollama server env (recommended)
 
