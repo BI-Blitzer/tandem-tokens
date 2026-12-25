@@ -73,10 +73,9 @@ def create_exclusive(path: Path, text: str) -> None:
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
                 raise
-            # No hard links on this filesystem: check, then move.
-            if path.exists():
-                raise FileExistsError(errno.EEXIST, "already exists", str(path)) from exc
-            move(tmp, path)
+            # No hard links on this filesystem. Readers may briefly see a partial file.
+            with path.open("x", encoding="utf-8") as fh:
+                fh.write(text)
     finally:
         tmp.unlink(missing_ok=True)
 

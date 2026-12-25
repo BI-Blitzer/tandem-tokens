@@ -8,9 +8,11 @@ A job is a single JSON file that moves between state directories:
     queue/done/<job_id>.json        completed; results in results/<job_id>/
     queue/failed/<job_id>.json      errored or below success threshold
 
-Moves between states are single atomic renames, so when two daemons (or a daemon
-and `cancel`) go for the same job, exactly one wins. The directory a file sits in is
-its state, and the file name is its job id; the copies inside the JSON are for reading.
+Whoever creates running/<job_id>.json owns the job. The file is created only if absent,
+so when two daemons (or a daemon and `cancel`) go for the same job, exactly one wins. A
+rename cannot decide this: on Windows two renames of one file can both succeed.
+The directory a file sits in is its state, and the file name is its job id; the copies
+inside the JSON are for reading.
 
 Crash recovery: reclaim_stale() returns abandoned running/ jobs to pending/. A job is
 abandoned when its lease has not been renewed for LEASE_TIMEOUT_S, or at once when it
@@ -217,31 +219,40 @@ class JobQueue:
     def claim_one(self, job_id: str, model: str = "", owner: str = "") -> Optional[QueuedJob]:
         """Move a specific pending job to running/ and return it.
 
-        The rename decides who gets the job. Returns None if it isn't in pending/
-        (another daemon has it, or it was cancelled). Records the model, the owner
-        and a lease time on the envelope.
+        Returns None if it isn't in pending/ or someone else has it. Records the
+        model, the owner and a lease time on the envelope. A crash here leaves the
+        job in both folders, which reclaim_stale() puts right.
         """
         if not is_plain_name(job_id):
             return None
         src, dst = self._path(State.pending, job_id), self._path(State.running, job_id)
-        try:
-            os.utime(src)  # so the job never looks stale before the envelope is updated
-            move(src, dst)
-        except (FileNotFoundError, PermissionError):
-            return None
-        try:
-            job = QueuedJob.from_file(dst)
+
+        def read_leased() -> QueuedJob:
+            job = QueuedJob.from_file(src)
+            job.state = State.running
             job.leased_at = time.time()
             job.model = model
             job.owner = owner
             job.claims += 1
-            self._write_atomic(dst, job)
-        except (OllamaqError, OSError) as exc:
-            move(dst, src)
-            if isinstance(exc, OSError):
-                raise
+            return job
+
+        try:
+            create_exclusive(dst, read_leased().to_json())
+        except (OllamaqError, FileExistsError):
             return None
-        return job
+        claimed = False
+        try:
+            # Read again: the job may have been cancelled or replaced since the first read.
+            job = read_leased()
+            self._write_atomic(dst, job)
+            remove(src)
+            claimed = True
+            return job
+        except (OllamaqError, FileNotFoundError, PermissionError):
+            return None
+        finally:
+            if not claimed:
+                remove(dst)
 
     def claim_next(self) -> Optional[QueuedJob]:
         """Claim the oldest pending job (no model preference). Returns None if
@@ -326,11 +337,20 @@ class JobQueue:
         (already running/done/failed jobs cannot be cancelled here)."""
         if not is_plain_name(job_id):
             return False
+        src, dst = self._path(State.pending, job_id), self._path(State.running, job_id)
+        if not src.exists():
+            return False
         try:
-            remove(self._path(State.pending, job_id))
+            create_exclusive(dst, src.read_text(encoding="utf-8", errors="replace"))
+        except (FileExistsError, FileNotFoundError):
+            return False  # a daemon has it
+        try:
+            remove(src)
             return True
         except FileNotFoundError:
             return False
+        finally:
+            remove(dst)
 
 
 class DaemonLock:

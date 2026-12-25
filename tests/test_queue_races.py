@@ -56,7 +56,7 @@ def test_two_claims_one_winner_and_running_file_survives(tmp_path: Path, monkeyp
 
 def test_many_threads_claim_each_job_once(tmp_path: Path) -> None:
     q = _q(tmp_path)
-    ids = [f"j{i}" for i in range(20)]
+    ids = [f"j{i}" for i in range(50)]
     for i in ids:
         q.submit(i, SPEC)
     start = threading.Barrier(4)
@@ -70,6 +70,33 @@ def test_many_threads_claim_each_job_once(tmp_path: Path) -> None:
         won = [i for got in pool.map(worker, range(4)) for i in got]
     assert sorted(won) == sorted(ids)
     assert q.count(State.running) == len(ids) and q.count(State.pending) == 0
+
+
+def test_claim_and_cancel_yield_to_a_running_file(tmp_path: Path) -> None:
+    """A daemon that has just taken the job may not have removed the pending copy yet."""
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    root = tmp_path / "queue"
+    (root / "running" / "a.json").write_text((root / "pending" / "a.json").read_text())
+    assert q.claim_one("a") is None and q.cancel("a") is False
+    assert q.count(State.pending) == q.count(State.running) == 1
+
+
+def test_claim_uses_a_job_replaced_during_the_claim(tmp_path: Path, monkeypatch) -> None:
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    real = queue_mod.create_exclusive
+    pending = [1]
+
+    def hooked(path: Path, text: str) -> None:
+        if pending:
+            pending.pop()
+            assert q.cancel("a")
+            q.submit("a", {**SPEC, "name": "new"})
+        real(path, text)
+
+    monkeypatch.setattr(queue_mod, "create_exclusive", hooked)
+    assert q.claim_one("a").spec["name"] == "new"
 
 
 def test_cancel_during_claim_has_one_outcome(tmp_path: Path, monkeypatch) -> None:
