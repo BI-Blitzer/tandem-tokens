@@ -19,7 +19,7 @@ from .cache import Cache, make_key as cache_make_key
 from .client import GenerateResult, OllamaClient
 from .config import Config
 from .enforce import build_repair_prompt, process_attempt
-from .errors import OllamaConnectionError, OllamaqError
+from .errors import OllamaqError, is_unreachable
 from .jobspec import JobSpec, OnSchemaFail
 
 
@@ -234,7 +234,7 @@ async def _run_item(
                               error=f"generate failed: {exc}", attempts=attempt,
                               prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                               eval_duration_ns=eval_ns,
-                              unreachable=isinstance(exc, OllamaConnectionError))
+                              unreachable=is_unreachable(exc))
         prompt_tokens += gen.prompt_tokens
         completion_tokens += gen.completion_tokens
         eval_ns += gen.eval_duration_ns

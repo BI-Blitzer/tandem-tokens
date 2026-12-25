@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Reliability fixes for the queue, daemon, worker and cache.
+
+- `mcp` is pinned below 2.0, which removed the module the MCP servers import.
+- A job cut short by a crash, reboot or Ctrl-C runs again at the next daemon start.
+- A bad job fails alone instead of stopping the daemon. An Ollama outage pauses the queue.
+- A second daemon on the same queue exits with an error. Claims are atomic.
+- Job ids must be plain file names (no slashes, colons or `..`).
+- The cache key covers image bytes and the model's `think` setting. Entries for models
+  with `think` set in models.yaml are regenerated once.
+- Pipeline jobs honour `cache: true`, and send images to their first stage.
+
 ## 0.2.0 — 2026-07-12
 
 Hybrid multi-agent + energy scoreboard release.

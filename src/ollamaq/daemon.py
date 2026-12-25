@@ -33,7 +33,7 @@ from pydantic import ValidationError
 from .client import OllamaClient
 from .config import Config
 from .digest import write_results
-from .errors import OllamaConnectionError, OllamaqError
+from .errors import OllamaConnectionError, OllamaqError, is_unreachable
 from .execute import execute_spec
 from .jobspec import JobSpec
 from .pricing import Pricing
@@ -112,7 +112,7 @@ def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path
     Returns True if Ollama went away and the job was put back in pending/ instead.
     """
     def give_back() -> bool:
-        if job.claims >= MAX_CLAIMS or _ollama_up(cfg):
+        if job.claims >= MAX_CLAIMS:
             return False
         queue.release(job)
         return True
@@ -124,12 +124,14 @@ def process_job(cfg: Config, queue: JobQueue, job: QueuedJob, results_root: Path
             result = execute_spec(cfg, spec)
             # gen_test is a search (no pass/fail threshold); map is gated on success.
             if not result.iterations and result.success_rate < min_success:
-                if any(r.unreachable for r in result.results) and give_back():
-                    return True
+                down = sum(r.unreachable for r in result.results)
+                if (down and (result.ok_count + down) / len(result.results) >= min_success
+                        and give_back()):
+                    return True  # it would have passed without the outage
                 error = f"success {result.success_rate:.1%} < {min_success:.0%}"
             write_results(job.job_id, spec, result, results_root, pricing)
     except OllamaConnectionError as exc:
-        if give_back():
+        if is_unreachable(exc) and give_back():
             return True
         error = str(exc)
     except OllamaqError as exc:
@@ -191,7 +193,7 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
                 time.sleep(poll_interval_s)
                 continue
             ollama_down = False
-            log("Ollama is back")
+            log("Ollama is up")
         try:
             reclaimed = queue.reclaim_stale(owner=owner)
             if reclaimed:
@@ -210,8 +212,8 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
             try:
                 put_back = process_job(cfg, queue, job, results_root, pricing, min_success)
             except (KeyboardInterrupt, SystemExit):
-                queue.release(job, count_claim=False)
-                log(f"stopped during {job.job_id}; it is back in pending/")
+                if queue.release(job, count_claim=False):
+                    log(f"stopped during {job.job_id}; it is back in pending/")
                 raise
         except OSError as exc:  # disk full, folder unavailable: wait and try again
             log(f"queue error: {exc}")
@@ -221,7 +223,7 @@ def _drain(cfg: Config, queue: JobQueue, results_root: Path, pricing: Optional[P
         last_model = job.model
         if put_back:
             ollama_down = True
-            log(f"Ollama is unreachable; {job.job_id} is back in pending/ until it returns")
+            log(f"Ollama was unreachable; {job.job_id} is back in pending/")
             continue
         log(f"finished {job.job_id}: {job.state.value}")
         processed += 1

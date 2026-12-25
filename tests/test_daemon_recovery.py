@@ -156,6 +156,37 @@ def test_outage_keeps_the_queue_and_resumes(tmp_path: Path, monkeypatch, mode: s
 
 
 @respx.mock
+def test_ollama_starting_during_a_job_does_not_fail_it(tmp_path: Path) -> None:
+    """After a reboot the daemon may start first and see refused connections."""
+    calls: list[int] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) <= 3:  # the first item, including its retries
+            raise httpx.ConnectError("refused")
+        return _ok()
+
+    respx.post(f"{BASE}/api/generate").mock(side_effect=reply)
+    respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": []}))
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec(input={"kind": "inline", "values": [1],
+                               "chunk": {"strategy": "rows", "size": 1}}))
+    _drain(q, tmp_path)
+    state, job = q.find("x")
+    assert state == State.done and job.claims == 2
+
+
+@respx.mock
+def test_job_that_always_drops_the_connection_is_failed(tmp_path: Path) -> None:
+    respx.post(f"{BASE}/api/generate").mock(side_effect=httpx.RemoteProtocolError("dropped"))
+    respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": []}))
+    q = JobQueue(tmp_path / "queue")
+    q.submit("x", _spec())
+    _drain(q, tmp_path)
+    assert q.find("x")[0] == State.failed
+
+
+@respx.mock
 def test_timeouts_with_ollama_up_still_fail_the_job(tmp_path: Path) -> None:
     respx.post(f"{BASE}/api/generate").mock(side_effect=httpx.ReadTimeout("slow"))
     respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(404))

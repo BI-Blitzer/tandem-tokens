@@ -17,7 +17,7 @@ import httpx
 from pydantic import BaseModel
 
 from .config import OllamaSettings
-from .errors import OllamaConnectionError, OllamaHTTPError
+from .errors import OllamaConnectionError, OllamaHTTPError, OllamaTimeoutError
 
 
 class GenerateResult(BaseModel):
@@ -56,6 +56,11 @@ class EmbedResult(BaseModel):
     @property
     def dim(self) -> int:
         return len(self.embedding)
+
+
+def _transport_error(exc: httpx.HTTPError) -> type[OllamaConnectionError]:
+    slow = isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout)
+    return OllamaTimeoutError if slow else OllamaConnectionError
 
 
 def json_body(resp: httpx.Response) -> dict[str, Any]:
@@ -120,7 +125,7 @@ class OllamaClient:
         try:
             resp = await self._client.post("/api/embed", json=payload)
         except httpx.HTTPError as exc:
-            raise OllamaConnectionError(
+            raise _transport_error(exc)(
                 f"embed failed against {self.settings.base_url}: {exc}") from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
@@ -187,7 +192,7 @@ class OllamaClient:
         try:
             resp = await self._client.post("/api/generate", json=payload)
         except httpx.HTTPError as exc:
-            raise OllamaConnectionError(
+            raise _transport_error(exc)(
                 f"generate failed against {self.settings.base_url}: {exc}"
             ) from exc
         if resp.status_code != 200:

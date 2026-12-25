@@ -259,12 +259,12 @@ class JobQueue:
         except OSError:
             pass
 
-    def release(self, job: QueuedJob, count_claim: bool = True) -> None:
-        """Put a claimed job back in pending/. No effect if it is no longer running.
+    def release(self, job: QueuedJob, count_claim: bool = True) -> bool:
+        """Put a claimed job back in pending/. Returns False if it is no longer running.
         count_claim=False when the job is not at fault, such as a daemon shutdown."""
         src = self._path(State.running, job.job_id)
         if not src.exists():
-            return
+            return False
         if not count_claim:
             job.claims = max(0, job.claims - 1)
         job.state = State.pending
@@ -272,6 +272,7 @@ class JobQueue:
         job.owner = ""
         self._write_atomic(src, job)
         move(src, self._path(State.pending, job.job_id))
+        return True
 
     def finish(self, job: QueuedJob, state: State, error: str = "") -> None:
         """Move a running job to done/ or failed/."""
