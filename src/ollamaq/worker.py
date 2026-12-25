@@ -214,7 +214,8 @@ async def _run_item(
     # re-validation entirely (schema is part of the key, so no stale hits).
     cache_key = None
     if cache is not None:
-        cache_key = cache_make_key(model, spec.prompt.system, initial_prompt, schema, options)
+        cache_key = cache_make_key(model, spec.prompt.system, initial_prompt, schema, options,
+                                   images=images, think=client.settings.think_for(model))
         hit = cache.get(cache_key)
         if hit is not None:
             return ItemResult(index=index, source=source, ok=True, value=hit,

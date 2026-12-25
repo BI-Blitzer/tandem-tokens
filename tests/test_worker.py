@@ -287,3 +287,14 @@ async def test_transport_error_does_not_escalate() -> None:
     r = run.results[0]
     assert not r.ok and not r.escalated
     assert "generate failed" in r.error  # short-circuited before escalation
+
+
+@respx.mock
+async def test_cache_tells_images_with_the_same_name_apart(tmp_path, monkeypatch) -> None:
+    """a/scan.png and b/scan.png both render as "scan.png" in the prompt."""
+    monkeypatch.setenv("OLLAMAQ_CACHE", str(tmp_path / "cache"))
+    respx.post(f"{BASE}/api/generate").mock(
+        side_effect=[_resp('{"id": 1}'), _resp('{"id": 2}')])
+    items = [(0, "a/scan.png", "scan.png", ("AAAA",)), (1, "b/scan.png", "scan.png", ("BBBB",))]
+    run = await run_job(_cfg(max_parallel=1), _spec(cache=True), items)
+    assert [r.value["id"] for r in run.results] == [1, 2]
