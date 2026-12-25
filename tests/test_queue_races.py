@@ -14,8 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from ollamaq import fsio
+from ollamaq import cli, fsio
 from ollamaq import queue as queue_mod
 from ollamaq.errors import OllamaqError
 from ollamaq.queue import MAX_CLAIMS, JobQueue, QueuedJob, State, default_job_id
@@ -389,3 +390,74 @@ def test_unreadable_running_file_is_kept_when_it_may_matter(tmp_path: Path, age_
         q.submit("a", SPEC)
     path = _empty_running(tmp_path, age_s)
     assert q.reclaim_stale() == [] and path.exists()
+
+
+# ---- cancel ------------------------------------------------------------------
+
+def test_cancel_a_job_this_host_once_held(tmp_path: Path, monkeypatch) -> None:
+    """A reclaimed job still names its owner. The daemon must not take cancel's own
+    running file for a job of a dead daemon."""
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    q.claim_one("a", owner="pc")
+    q.reclaim_stale(owner="pc")
+    real = queue_mod.remove
+    looked: list[list[str]] = []
+
+    def remove(path: Path) -> None:
+        real(path)
+        if not looked:  # the daemon's next look, while cancel is half done
+            looked.append(_q(tmp_path).reclaim_stale(owner="pc"))
+
+    monkeypatch.setattr(queue_mod, "remove", remove)
+    assert q.cancel("a") is True
+    assert looked == [[]] and q.find("a") is None
+
+
+def test_cancel_a_corrupt_job(tmp_path: Path) -> None:
+    q = _q(tmp_path)
+    (tmp_path / "queue" / "pending" / "a.json").write_text("")
+    assert q.cancel("a") is True and q.find("a") is None
+
+
+def test_cancel_on_a_full_disk_says_so(tmp_path: Path, monkeypatch) -> None:
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(queue_mod, "create_exclusive", full)
+    result = CliRunner().invoke(cli.app, ["cancel", "a", "--queue", str(q.root)])
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit)
+    assert [q.count(st) for st in State] == [1, 0, 0, 0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot have such a file")
+@pytest.mark.parametrize("job_id", ["a:job", "a\\job", "nul"])
+def test_job_queued_by_an_older_version_still_runs(tmp_path: Path, job_id: str) -> None:
+    q = _q(tmp_path)
+    pending = tmp_path / "queue" / "pending"
+    for name in ("one", "two"):
+        q.submit(name, SPEC)
+        os.rename(pending / f"{name}.json", pending / f"{job_id}.json")
+        if name == "one":
+            assert q.cancel(job_id) is True
+    assert q.claim_one(job_id) is not None and q.find(job_id)[0] == State.running
+
+
+def test_brief_sharing_violation_on_delete_is_retried(tmp_path: Path, monkeypatch) -> None:
+    q = _q(tmp_path)
+    q.submit("a", SPEC)
+    monkeypatch.setattr(fsio, "_RETRY_DELAYS", (0, 0))
+    real, blocked = os.remove, [1, 1]
+
+    def remove(path) -> None:
+        if blocked:
+            blocked.pop()
+            raise PermissionError(13, "in use by another process")
+        real(path)
+
+    monkeypatch.setattr(os, "remove", remove)
+    assert q.claim_one("a") is not None
+    assert not blocked and q.count(State.pending) == 0

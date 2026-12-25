@@ -30,7 +30,7 @@ import re
 import time
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePath
 from typing import Optional
 
 from .errors import OllamaqError
@@ -56,11 +56,11 @@ _DEVICE = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)", re.IGNORECASE)
 
 
 def is_plain_name(job_id: str) -> bool:
-    """True if job_id is one path component on Windows and POSIX. Anything else could
-    reach outside the queue or results folder."""
+    """True if job_id is one path component on this system. Anything else could reach
+    outside the queue or results folder. submit() is stricter; this also accepts jobs
+    that older versions queued on Linux, such as `a:job`."""
     return (bool(job_id) and job_id not in (".", "..") and "\x00" not in job_id
-            and PureWindowsPath(job_id).name == job_id
-            and PurePosixPath(job_id).name == job_id)
+            and PurePath(job_id).name == job_id)
 
 
 def check_job_id(job_id: str) -> str:
@@ -70,7 +70,8 @@ def check_job_id(job_id: str) -> str:
             or len(job_id.encode("utf-8", "replace")) > _MAX_ID_LEN):
         raise OllamaqError(
             f"invalid job id {job_id[:80]!r}: use a plain name of at most {_MAX_ID_LEN} "
-            "bytes, without slashes, colons or other characters Windows forbids")
+            "bytes that Windows allows as a file name (no slashes or colons, no dot or "
+            "space at the end, not a device name such as NUL)")
     return job_id
 
 
@@ -379,23 +380,33 @@ class JobQueue:
 
     def cancel(self, job_id: str) -> bool:
         """Remove a pending job. Returns True if removed, False if not pending
-        (already running/done/failed jobs cannot be cancelled here)."""
+        (already running/done/failed jobs cannot be cancelled here). Raises OllamaqError
+        if the disk refuses."""
         if not is_plain_name(job_id):
             return False
         src, dst = self._path(State.pending, job_id), self._path(State.running, job_id)
         if not src.exists():
             return False
         try:
-            create_exclusive(dst, src.read_text(encoding="utf-8", errors="replace"))
-        except (FileExistsError, FileNotFoundError):
-            return False  # a daemon has it
+            job = QueuedJob.from_file(src)
+            job.owner = ""  # an old owner here would let that daemon reclaim our file
+            text = job.to_json()
+        except OllamaqError:
+            text = ""  # a corrupt job can be cancelled too
         try:
-            remove(src)
-            return True
-        except FileNotFoundError:
-            return False
-        finally:
-            remove(dst)
+            try:
+                create_exclusive(dst, text)
+            except FileExistsError:
+                return False  # a daemon has it
+            try:
+                remove(src)
+                return True
+            except FileNotFoundError:
+                return False
+            finally:
+                remove(dst)
+        except OSError as exc:
+            raise OllamaqError(f"could not cancel {job_id}: {exc}") from exc
 
 
 class DaemonLock:

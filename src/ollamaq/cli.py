@@ -427,7 +427,12 @@ def cancel(
 ) -> None:
     """Cancel a pending job (running/finished jobs cannot be cancelled)."""
     q = JobQueue(queue_root)
-    if q.cancel(job_id):
+    try:
+        cancelled = q.cancel(job_id)
+    except OllamaqError as exc:
+        typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
+    if cancelled:
         typer.echo(f"cancelled {job_id}")
     else:
         typer.secho(f"{job_id} is not pending (already running/done, or unknown)",
