@@ -192,6 +192,7 @@ def test_outage_names_the_address_in_log_and_status(tmp_path: Path, mode: str) -
     def reply(request: httpx.Request) -> httpx.Response:
         if not up:
             raise httpx.ConnectError("no such host")
+        assert q.find("x")[1].error == ""  # not shown any more while it runs
         return _ok()
 
     def probe(request: httpx.Request) -> httpx.Response:
@@ -235,18 +236,23 @@ def test_timeouts_with_ollama_up_still_fail_the_job(tmp_path: Path) -> None:
 @respx.mock
 def test_job_that_would_fail_anyway_is_not_retried_after_an_outage(tmp_path: Path) -> None:
     """One item lost its connection, but the other one is bad on its own."""
+    dropped: list[int] = []
+
     def reply(request: httpx.Request) -> httpx.Response:
-        if json.loads(request.content)["prompt"] == "1":
+        if "fine" in json.loads(request.content)["prompt"]:
+            dropped.append(1)
             raise httpx.ConnectError("down")
         return _ok("not json")
 
     respx.post(f"{BASE}/api/generate").mock(side_effect=reply)
     respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": []}))
     q = JobQueue(tmp_path / "queue")
-    q.submit("x", _spec(prompt={"template": "{{chunk}}", "schema": {"type": "object"}}))
+    q.submit("x", _spec(input={"kind": "inline", "values": ["bad", "fine"],
+                               "chunk": {"strategy": "rows", "size": 1}},
+                        prompt={"template": "{{chunk}}", "schema": {"type": "object"}}))
     _drain(q, tmp_path)
     state, job = q.find("x")
-    assert state == State.failed and job.claims == 1
+    assert dropped and state == State.failed and job.claims == 1
 
 
 # ---- scheduling and leases ---------------------------------------------------
