@@ -16,6 +16,7 @@ from ollamaq.config import (
     ENV_BASE_URL,
     ENV_CONFIG,
     Config,
+    OllamaSettings,
     load_config,
     normalize_model_name,
 )
@@ -159,3 +160,25 @@ def test_resolve_auto_without_tag(valid_config: Config) -> None:
 def test_resolve_auto_unknown_tag(valid_config: Config) -> None:
     with pytest.raises(UnknownTaskTagError):
         valid_config.resolve_model("auto", "no-such-tag")
+
+
+@pytest.mark.parametrize("url", ["localhost:11434", "htp://localhost:11434", "http://",
+                                 "http://localhost:port", ""])
+def test_mistyped_base_url_is_rejected(config_file: Path, monkeypatch: pytest.MonkeyPatch,
+                                       url: str) -> None:
+    text = config_file.read_text(encoding="utf-8")
+    config_file.write_text(text.replace("http://localhost:11434", f"'{url}'"), encoding="utf-8")
+    monkeypatch.delenv(ENV_BASE_URL, raising=False)
+    with pytest.raises(ConfigError, match="base_url|[Pp]ort"):
+        load_config(config_file)
+    config_file.write_text(text, encoding="utf-8")
+    if url:  # an empty variable counts as unset
+        monkeypatch.setenv(ENV_BASE_URL, url)
+        with pytest.raises(ConfigError, match=ENV_BASE_URL):
+            load_config(config_file)
+
+
+@pytest.mark.parametrize("url", ["https://ollama.example/v/", "http://[::1]:11434",
+                                 "HTTP://127.0.0.1"])
+def test_ordinary_base_urls_are_accepted(url: str) -> None:
+    assert OllamaSettings(base_url=url).base_url == url

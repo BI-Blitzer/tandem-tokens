@@ -17,7 +17,7 @@ import httpx
 from pydantic import BaseModel
 
 from .config import OllamaSettings
-from .errors import OllamaConnectionError, OllamaHTTPError
+from .errors import OllamaConnectionError, OllamaHTTPError, OllamaTimeoutError
 
 
 class GenerateResult(BaseModel):
@@ -56,6 +56,30 @@ class EmbedResult(BaseModel):
     @property
     def dim(self) -> int:
         return len(self.embedding)
+
+
+def _transport_error(exc: httpx.HTTPError) -> type[OllamaConnectionError]:
+    slow = isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout)
+    return OllamaTimeoutError if slow else OllamaConnectionError
+
+
+def json_body(resp: httpx.Response) -> dict[str, Any]:
+    """The response body as a JSON object. Raises OllamaHTTPError for anything else
+    (a cut-off body, a proxy's HTML page), so it fails one item and not the job."""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise OllamaHTTPError(resp.status_code, f"not a JSON object: {resp.text[:200]!r}")
+    return data
+
+
+def _installed(resp: httpx.Response) -> list[dict[str, Any]]:
+    """The model entries of an /api/tags reply. Other servers may send null or junk."""
+    models = json_body(resp).get("models")
+    return [m for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)
+            ] if isinstance(models, list) else []
 
 
 class OllamaClient:
@@ -97,7 +121,7 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        return [m["name"] for m in resp.json().get("models", [])]
+        return [m["name"] for m in _installed(resp)]
 
     async def embed(self, model: str, text: str,
                     keep_alive: str | None = None) -> EmbedResult:
@@ -108,11 +132,11 @@ class OllamaClient:
         try:
             resp = await self._client.post("/api/embed", json=payload)
         except httpx.HTTPError as exc:
-            raise OllamaConnectionError(
+            raise _transport_error(exc)(
                 f"embed failed against {self.settings.base_url}: {exc}") from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        data = resp.json()
+        data = json_body(resp)
         embs = data.get("embeddings") or []
         return EmbedResult(model=model, embedding=embs[0] if embs else [],
                            prompt_tokens=data.get("prompt_eval_count") or 0)
@@ -127,8 +151,7 @@ class OllamaClient:
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        return {m["name"]: (m.get("size", 0) or 0) / 1e6
-                for m in resp.json().get("models", [])}
+        return {m["name"]: (m.get("size", 0) or 0) / 1e6 for m in _installed(resp)}
 
     async def generate(
         self,
@@ -175,15 +198,15 @@ class OllamaClient:
         try:
             resp = await self._client.post("/api/generate", json=payload)
         except httpx.HTTPError as exc:
-            raise OllamaConnectionError(
+            raise _transport_error(exc)(
                 f"generate failed against {self.settings.base_url}: {exc}"
             ) from exc
         if resp.status_code != 200:
             raise OllamaHTTPError(resp.status_code, resp.text[:500])
-        data = resp.json()
+        data = json_body(resp)
         return GenerateResult(
             model=model,
-            text=data.get("response", ""),
+            text=data.get("response") or "",
             prompt_tokens=data.get("prompt_eval_count") or 0,
             completion_tokens=data.get("eval_count") or 0,
             total_duration_ns=data.get("total_duration") or 0,

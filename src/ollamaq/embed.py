@@ -18,7 +18,7 @@ from typing import Optional
 
 from .client import OllamaClient
 from .config import Config
-from .errors import OllamaqError
+from .errors import OllamaqError, is_unreachable
 from .jobspec import JobSpec
 from .worker import ItemResult, RunResult, TRANSIENT_BACKOFF_BASE
 
@@ -32,7 +32,8 @@ async def _embed_one(client: OllamaClient, model: str, index: int, source: str,
         except OllamaqError as exc:
             if attempt >= transient_retries:
                 return ItemResult(index=index, source=source, ok=False,
-                                  error=f"embed failed: {exc}", attempts=attempt + 1)
+                                  error=f"embed failed: {exc}", attempts=attempt + 1,
+                                  unreachable=is_unreachable(exc))
             if delay > 0:
                 await asyncio.sleep(delay)
             delay *= 2

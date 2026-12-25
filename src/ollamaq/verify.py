@@ -60,13 +60,14 @@ def run_verifier(cmd: str, value: Any, timeout_s: float = 30.0) -> Verdict:
     argv = [tok.strip('"') for tok in shlex.split(cmd, posix=False)]
     if not argv:
         raise VerifierError("empty verifier command")
-    payload = json.dumps(value, ensure_ascii=False)
+    payload = json.dumps(value)  # ASCII, so no console code page can break it
     try:
         proc = subprocess.run(
             argv,
             input=payload,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
     except FileNotFoundError as exc:

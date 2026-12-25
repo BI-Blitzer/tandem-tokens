@@ -47,8 +47,9 @@ A job spec's `verifier.cmd` (gen_test mode) runs an **arbitrary local subprocess
 powerful, but it means submitting a spec is submitting code to run. From the CLI
 that's you on your own machine. Over MCP the server may be reachable by a
 less-trusted client, so **verifier jobs are refused over MCP by default**; set
-`OLLAMAQ_MCP_ALLOW_VERIFIER=1` to allow them only if you trust the client. Do not
-expose the MCP server to an untrusted network.
+`OLLAMAQ_MCP_ALLOW_VERIFIER=1` to allow them only if you trust the client. An MCP client
+can also make a job read **any file your user account can read** (`input.path`) and see
+samples of it in the digest. Do not expose the MCP server to an untrusted network.
 
 Licensed under the [MIT License](LICENSE).
 
@@ -205,8 +206,20 @@ pythonw -m ollamaq.cli daemon --config config/models.yaml *> daemon.log
 ```
 
 Register it as a Scheduled Task set to "Run whether user is logged on or not" with
-trigger "At log on". The daemon reclaims any job left mid-run (its lease older than
-1 h) back to `pending/` on startup, so a reboot loses no work.
+trigger "At log on". A job cut short by a crash, reboot or stop goes back to `pending/`
+when the daemon next starts, and runs again from the beginning (add `"cache": true` to
+keep finished items). After three unfinished runs it moves to `failed/`. If Ollama is
+down, the daemon waits for it instead of failing the queue.
+
+While it waits, the log and `ollamaq status` show the address it tried and the error, so
+check those first if jobs stay in `pending/`.
+
+A second daemon on the same queue exits with an error. The lock does not reach across
+Docker or WSL and Windows; there, each job still goes to only one daemon, and a job left by
+the other side is picked up after its lease has not been renewed for 1 h. Two cases can
+still run a job twice: a daemon that was paused for over an hour (a sleeping PC) while the
+other one was awake, and two Linux systems with the same host name on one queue, such as
+two WSL distros. In the first case the late result is dropped.
 
 ## Ollama server env (recommended)
 
@@ -237,6 +250,7 @@ py -m pytest -m integration   # opt-in; requires a live Ollama (set OLLAMAQ_LIVE
 | `chunker.py` / `worker.py` | Split input into items; async fan-out with repair-retry | `JobSpecError` / `OllamaqError` |
 | `enforce.py` / `digest.py` | Schema validate + repair; write artifacts + ≤8 KB digest | — |
 | `queue.py` / `daemon.py` | File queue (atomic renames) + drain loop | `OllamaqError` |
+| `fsio.py` | Atomic writes, and renames that wait out Windows file locks | `OSError` |
 | `verify.py` / `stopcond.py` / `gentest.py` | Verifier subprocess; `stop_when` eval; gen_test loop | `VerifierError` / `ValueError` |
 | `execute.py` | One `execute_spec` dispatch (map / gen_test) for `run` + daemon | `NotImplementedPhaseError` (pipeline) |
 | `pricing.py` | Estimate cloud $ avoided, per model, into the digest | `ConfigError` |

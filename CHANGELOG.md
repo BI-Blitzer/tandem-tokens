@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Reliability fixes for the queue, daemon, worker and cache.
+
+- `mcp` is pinned below 2.0, which removed the module the MCP servers import.
+- A job cut short by a crash, reboot or Ctrl-C runs again at the next daemon start.
+- A bad job fails alone instead of stopping the daemon. An Ollama outage pauses the queue.
+- A second daemon on the same queue exits with an error. If they cannot
+  see each other (Docker or WSL beside Windows), each job still goes to one of them; README
+  lists two exceptions.
+- While the daemon waits for Ollama, its log and `ollamaq status` show the address and error.
+- A `base_url` that is not `http(s)://host` is refused when the config loads.
+- New job ids must be file names that Windows allows, of at most 150 bytes: no `< > : " / \ | ? *`
+  or control characters, no dot or space at the end, no device names such as `NUL`.
+- The cache key covers image bytes and the model's `think` setting. Entries for models
+  with `think` set in models.yaml are regenerated once.
+- Pipeline jobs honour `cache: true`, and send images to their first stage.
+
 ## 0.2.0 — 2026-07-12
 
 Hybrid multi-agent + energy scoreboard release.

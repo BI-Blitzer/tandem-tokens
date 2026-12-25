@@ -54,6 +54,10 @@ default**. To allow verifier (gen_test) jobs over MCP, set
 `OLLAMAQ_MCP_ALLOW_VERIFIER=1` in the server's `env` — and only if you trust the
 client. Never expose this server to an untrusted network.
 
+`queue_submit` does not limit `input.path`: a client can have a job read any file your user
+account can read, and `queue_digest` returns samples of the output. Job ids are limited to
+plain names, so a client cannot write or read outside the queue and results folders with them.
+
 ## Finding config, queue, results — usually zero config
 
 The server resolves those roots in this order:

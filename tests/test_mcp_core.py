@@ -122,3 +122,19 @@ def test_digest_present_and_absent(tmp_path: Path) -> None:
     (d / "digest.md").write_text("# hi digest\n", encoding="utf-8")
     assert "hi digest" in mcp_core.digest(tmp_path / "results", "j1")
     assert "no digest" in mcp_core.digest(tmp_path / "results", "missing")
+
+
+def test_client_cannot_leave_the_queue_or_results_folder(tmp_path: Path) -> None:
+    import pytest
+    from ollamaq.errors import OllamaqError
+
+    q = JobQueue(tmp_path / "home" / "queue")
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "digest.md").write_text("SECRET", encoding="utf-8")
+    for bad in ("../../secret", str(tmp_path / "secret")):
+        with pytest.raises(OllamaqError, match="invalid job id"):
+            mcp_core.submit(q, _cfg(), SPEC, job_id=bad)
+        assert "no digest" in mcp_core.digest(tmp_path / "home" / "results", bad)
+        assert mcp_core.status(q, bad)["found"] is False
+    jid = mcp_core.submit(q, _cfg(), {**SPEC, "name": "../../evil"})
+    assert (tmp_path / "home" / "queue" / "pending" / f"{jid}.json").is_file()

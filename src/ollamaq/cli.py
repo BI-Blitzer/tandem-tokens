@@ -13,10 +13,12 @@ the surface is discoverable but never silently no-ops.
 from __future__ import annotations
 
 import asyncio
+import signal
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import typer
 
@@ -36,7 +38,7 @@ from .jobspec import Mode, load_jobspec
 from .ledger import (read_entries as read_ledger, format_history,
                      summarize as summarize_ledger)
 from .pricing import load_pricing
-from .queue import JobQueue, State
+from .queue import JobQueue, State, default_job_id
 from .stream import run_stream
 from .worker import run_job
 
@@ -70,7 +72,7 @@ def _run_streaming(cfg: Config, spec, job_id, results_root: Path, batch: int,
         pricing = load_pricing()
     except OllamaqError:
         pricing = None
-    jid = job_id or f"{spec.name}-{int(time.time())}"
+    jid = job_id or default_job_id(spec.name)
     typer.echo(f"streaming '{spec.name}' as job {jid} (mode={spec.mode.value}) ...")
     try:
         res = asyncio.run(run_stream(cfg, spec, results_root / jid, pricing, batch))
@@ -251,7 +253,7 @@ def run(
         _run_streaming(cfg, spec, job_id, results_root, batch, min_success)
         return
 
-    jid = job_id or f"{spec.name}-{int(time.time())}"
+    jid = job_id or default_job_id(spec.name)
     typer.echo(f"running '{spec.name}' as job {jid} (mode={spec.mode.value}) ...")
 
     try:
@@ -307,14 +309,35 @@ def submit(
     except OllamaqError as exc:
         typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
-    jid = job_id or f"{spec.name}-{int(time.time())}"
     q = JobQueue(queue_root)
+    payload = spec.model_dump(mode="json", by_alias=True)
     try:
-        q.submit(jid, spec.model_dump(mode="json", by_alias=True))
+        job = q.submit(job_id, payload) if job_id else q.submit_new(spec.name, payload)
     except OllamaqError as exc:
         typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
-    typer.echo(f"submitted {jid} to {(queue_root / 'pending').as_posix()}")
+    typer.echo(f"submitted {job.job_id} to {(queue_root / 'pending').as_posix()}")
+
+
+@contextmanager
+def _terminate_like_ctrl_c() -> Iterator[None]:
+    """Handle SIGTERM (docker stop, kill) and Ctrl-Break as Ctrl-C, so the running job
+    goes back to pending/. PID 1 in a container would otherwise ignore SIGTERM."""
+    def stop(*_: object) -> None:
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:  # started with `&` in sh
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.raise_signal(signal.SIGINT)
+
+    names = [n for n in ("SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    try:
+        old = {n: signal.signal(getattr(signal, n), stop) for n in names}
+    except ValueError:  # not in the main thread
+        old = {}
+    try:
+        yield
+    finally:
+        for n, handler in old.items():
+            signal.signal(getattr(signal, n), handler)
 
 
 @app.command()
@@ -335,14 +358,23 @@ def daemon(
 
     def _log(m: str) -> None:
         # flush so progress is visible when stdout is redirected to a log file
-        # (the documented Task Scheduler / pythonw launch).
-        typer.echo(m)
-        sys.stdout.flush()
+        # (the documented Task Scheduler / pythonw launch). A line that cannot be
+        # written (no stdout under pythonw, a cp1252 log) must not stop the daemon.
+        try:
+            typer.echo(m)
+            if sys.stdout is not None:
+                sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
 
     try:
-        run_daemon(cfg, q, results_root, pricing, min_success, poll_interval, log=_log)
+        with _terminate_like_ctrl_c():
+            run_daemon(cfg, q, results_root, pricing, min_success, poll_interval, log=_log)
     except KeyboardInterrupt:
-        typer.echo("\ndaemon interrupted; exiting")
+        _log("\ndaemon interrupted; exiting")
+    except OllamaqError as exc:
+        typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
 
 
 @app.command()
@@ -365,7 +397,8 @@ def status(
         jobs = q.list_state(st)
         typer.echo(f"{st.value:8} {len(jobs)}")
         for j in jobs[:20]:
-            typer.echo(f"    {j.job_id}")
+            why = f"   waiting: {j.error}" if st == State.pending and j.error else ""
+            typer.echo(f"    {j.job_id}{why}")
 
 
 @app.command()
@@ -394,7 +427,12 @@ def cancel(
 ) -> None:
     """Cancel a pending job (running/finished jobs cannot be cancelled)."""
     q = JobQueue(queue_root)
-    if q.cancel(job_id):
+    try:
+        cancelled = q.cancel(job_id)
+    except OllamaqError as exc:
+        typer.secho(f"error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
+    if cancelled:
         typer.echo(f"cancelled {job_id}")
     else:
         typer.secho(f"{job_id} is not pending (already running/done, or unknown)",

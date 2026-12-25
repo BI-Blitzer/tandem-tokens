@@ -209,3 +209,11 @@ def test_think_map_is_per_config_instance() -> None:
     b = Config.model_validate({"defaults": {"model": "x"}, "models": {"x": {}}, "routing": {}})
     assert a.ollama.think_for("reasoner") is False
     assert b.ollama.think_for("reasoner") is None
+
+
+@respx.mock
+@pytest.mark.parametrize("models", [None, "x", [None, {}, {"name": "a", "size": None}]])
+async def test_odd_model_list_does_not_raise(models) -> None:
+    respx.get(f"{BASE}/api/tags").mock(return_value=httpx.Response(200, json={"models": models}))
+    async with OllamaClient(OllamaSettings(base_url=BASE)) as c:
+        assert await c.list_models() == list(await c.model_sizes())

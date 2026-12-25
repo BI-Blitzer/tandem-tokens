@@ -19,7 +19,7 @@ from .cache import Cache, make_key as cache_make_key
 from .client import GenerateResult, OllamaClient
 from .config import Config
 from .enforce import build_repair_prompt, process_attempt
-from .errors import OllamaqError
+from .errors import OllamaqError, is_unreachable
 from .jobspec import JobSpec, OnSchemaFail
 
 
@@ -38,6 +38,7 @@ class ItemResult:
     verdict_notes: str = ""         # verifier notes, gen_test only
     cached: bool = False            # served from the dedupe cache (0 new tokens)
     escalated: bool = False         # recovered by retry.escalate_to on a stronger model
+    unreachable: bool = False       # failed because Ollama could not be reached
 
 
 @dataclass
@@ -213,7 +214,8 @@ async def _run_item(
     # re-validation entirely (schema is part of the key, so no stale hits).
     cache_key = None
     if cache is not None:
-        cache_key = cache_make_key(model, spec.prompt.system, initial_prompt, schema, options)
+        cache_key = cache_make_key(model, spec.prompt.system, initial_prompt, schema, options,
+                                   images=images, think=client.settings.think_for(model))
         hit = cache.get(cache_key)
         if hit is not None:
             return ItemResult(index=index, source=source, ok=True, value=hit,
@@ -231,7 +233,8 @@ async def _run_item(
             return ItemResult(index=index, source=source, ok=False,
                               error=f"generate failed: {exc}", attempts=attempt,
                               prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-                              eval_duration_ns=eval_ns)
+                              eval_duration_ns=eval_ns,
+                              unreachable=is_unreachable(exc))
         prompt_tokens += gen.prompt_tokens
         completion_tokens += gen.completion_tokens
         eval_ns += gen.eval_duration_ns

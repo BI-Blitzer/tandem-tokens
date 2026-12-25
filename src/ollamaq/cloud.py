@@ -17,7 +17,7 @@ from typing import Any, Optional
 import httpx
 from pydantic import BaseModel
 
-from .client import GenerateResult
+from .client import GenerateResult, json_body
 from .errors import ConfigError, OllamaConnectionError, OllamaHTTPError, OllamaqError
 
 # Accepted env vars for the xAI key (either name works).
@@ -130,11 +130,9 @@ class GrokClient:
             raise OllamaConnectionError(f"Grok API connection failed: {exc}") from exc
 
         if resp.status_code >= 400:
-            raise OllamaHTTPError(
-                f"Grok API HTTP {resp.status_code}: {resp.text[:300]}"
-            )
+            raise OllamaHTTPError(resp.status_code, f"Grok API: {resp.text[:300]}")
 
-        data = resp.json()
+        data = json_body(resp)
         try:
             text = data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError, TypeError) as exc:

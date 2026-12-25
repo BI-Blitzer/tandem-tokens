@@ -25,7 +25,7 @@ class Snapshot:
 
 def snapshot(queue: JobQueue, results_root: str | Path) -> Snapshot:
     """Read current queue state + ledger totals. Never raises on missing dirs."""
-    counts = {st.value: len(queue.list_state(st)) for st in State}
+    counts = {st.value: queue.count(st) for st in State}
     running = [(j.job_id, j.model or "?") for j in queue.list_state(State.running)]
     entries = read_entries(results_root)
     return Snapshot(counts=counts, running=running,

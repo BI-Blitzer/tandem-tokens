@@ -31,6 +31,10 @@ class OllamaConnectionError(OllamaqError):
     """The Ollama server could not be reached at all."""
 
 
+class OllamaTimeoutError(OllamaConnectionError):
+    """The server accepted the request but did not answer within timeout_s."""
+
+
 class OllamaHTTPError(OllamaqError):
     """The Ollama server answered with a non-200 status."""
 
@@ -53,3 +57,8 @@ class NotImplementedPhaseError(OllamaqError, NotImplementedError):
         super().__init__(
             f"{feature} is not implemented until Phase {phase} - see PLAN.md section 4"
         )
+
+
+def is_unreachable(exc: Exception) -> bool:
+    """True if Ollama was down, as opposed to slow or returning an error."""
+    return isinstance(exc, OllamaConnectionError) and not isinstance(exc, OllamaTimeoutError)

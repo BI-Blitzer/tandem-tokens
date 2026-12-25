@@ -14,9 +14,18 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .errors import (
     ConfigError,
@@ -43,6 +52,16 @@ def normalize_model_name(name: str) -> str:
     return name if ":" in name else f"{name}:latest"
 
 
+def check_base_url(url: str) -> str:
+    """Return url if it is http(s)://host[:port], else raise ValueError. Without this, a
+    mistyped address looks like an Ollama that is down, and the daemon waits for it."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"base_url {url!r} must look like http://localhost:11434")
+    parts.port  # raises ValueError if it is not a number
+    return url
+
+
 class OllamaSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -56,6 +75,8 @@ class OllamaSettings(BaseModel):
     # Per-model `think` values, filled in from models.yaml by Config (not a yaml key here),
     # so OllamaClient can send them without every call site threading the flag through.
     _think: dict[str, bool] = PrivateAttr(default_factory=dict)
+
+    _check_url = field_validator("base_url")(check_base_url)
 
     def think_for(self, model: str) -> bool | None:
         return self._think.get(normalize_model_name(model))
@@ -263,7 +284,10 @@ def load_config(path: str | Path | None = None) -> Config:
             # to a reverse proxy in front of it, without editing models.yaml.
             override = os.environ.get(ENV_BASE_URL)
             if override:
-                cfg.ollama.base_url = override
+                try:
+                    cfg.ollama.base_url = check_base_url(override)
+                except ValueError as exc:
+                    raise ConfigError(f"invalid ${ENV_BASE_URL}: {exc}") from exc
             key = os.environ.get(ENV_API_KEY)
             if key:
                 cfg.ollama.api_key = key

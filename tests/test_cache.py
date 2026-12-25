@@ -67,3 +67,76 @@ def test_cap_zero_disables_eviction(tmp_path: Path) -> None:
     for i in range(50):
         c.put(f"k{i}", i)
     assert len(list((tmp_path / "cache").glob("*.json"))) == 50
+
+
+def test_key_covers_images_and_think() -> None:
+    base = make_key("m", None, "scan.png", None, {})
+    one = make_key("m", None, "scan.png", None, {}, images=["AAAA"])
+    two = make_key("m", None, "scan.png", None, {}, images=["BBBB"])
+    assert len({base, one, two}) == 3
+    assert make_key("m", None, "scan.png", None, {}, think=False) != base
+    # Entries written before images and think were part of the key stay valid.
+    assert make_key("m", None, "scan.png", None, {}, images=None, think=None) == base
+
+
+def test_two_writers_of_one_key(tmp_path: Path, monkeypatch) -> None:
+    """Both have written their temp file before either moves it into place."""
+    import threading
+    from ollamaq import fsio
+
+    both, errors, real = threading.Barrier(2, timeout=20), [], fsio.move
+
+    def move(src, dst) -> None:
+        both.wait()
+        real(src, dst)
+
+    monkeypatch.setattr(fsio, "move", move)
+    cache = Cache(tmp_path / "cache")
+
+    def put() -> None:
+        try:
+            cache.put("k", "same")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=put) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and cache.get("k") == "same"
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == ["k.json"]
+
+
+def test_entry_evicted_by_another_process(tmp_path: Path, monkeypatch) -> None:
+    c = Cache(tmp_path / "cache", max_entries=2)
+    real = Path.glob
+    monkeypatch.setattr(Path, "glob",
+                        lambda self, pat: [*real(self, pat), self / "gone.json"])
+    for i in range(4):
+        c.put(str(i), i)
+    assert c.get("3") == 3
+
+
+def test_full_disk_only_skips_caching(tmp_path: Path, monkeypatch) -> None:
+    from ollamaq import cache as cache_mod
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    c = Cache(tmp_path / "cache")
+    monkeypatch.setattr(cache_mod, "write_atomic", full)
+    c.put("k", 1)
+    assert c.get("k") is None
+
+
+def test_undecodable_entry_is_a_miss(tmp_path: Path) -> None:
+    c = Cache(tmp_path / "cache")
+    (tmp_path / "cache" / "k.json").write_bytes(b"\xff\xfe\x00")
+    assert c.get("k") is None
+
+
+def test_half_emoji_roundtrips(tmp_path: Path) -> None:
+    c = Cache(tmp_path / "cache")
+    c.put("k", {"t": "\ud83d"})
+    assert c.get("k") == {"t": "\ud83d"}
